@@ -47,14 +47,23 @@
           },
           "alg": {
             "type": "string",
-            "description": "Signing algorithm (RS256 is required for the management JWT)."
+            "enum": ["RS256", "HS512"],
+            "description": "Signing algorithm (RS256 or HS512; RS256 is required for the management JWT)."
           },
           "sec": {
             "type": "string",
-            "description": "Private key or secret."
+            "description": "Inline private key or secret. Takes precedence over sec-file."
+          },
+          "sec-file": {
+            "type": "string",
+            "description": "Path to a file containing the RS256 private key PEM or HS512 secret. Used when sec is empty; relative paths are resolved against config.yaml's directory."
           }
         },
-        "required": ["kid", "alg", "sec"]
+        "required": ["kid", "alg"],
+        "anyOf": [
+          { "required": ["sec"] },
+          { "required": ["sec-file"] }
+        ]
       }
     },
     "admin": {

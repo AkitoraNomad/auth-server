@@ -3,45 +3,38 @@ package oauth2
 import (
 	"auth-server/internal"
 	"auth-server/internal/model"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 )
 
 func LoadJWTConfig() error {
 	var keys []model.JWTKey
-	for _, keyConfig := range internal.AuthServerConfig.JWT {
+	for i := range internal.AuthServerConfig.JWT {
+		keyConfig := &internal.AuthServerConfig.JWT[i]
 		switch keyConfig.Alg {
 		case "RS256":
-			publicKey, privateKey, err := parseRSAPublicKeyFromPEM(keyConfig.Sec)
+			sec, err := keyConfig.ResolveSecret("")
 			if err != nil {
 				return err
 			}
-			keys = append(keys, &model.RSAKey{KeyID: keyConfig.Kid, PublicKey: publicKey, PrivateKey: privateKey})
+			privateKey, err := internal.ParseRSAPrivateKeyPEM(sec)
+			if err != nil {
+				return fmt.Errorf("parse RS256 private key for kid %q: %w", keyConfig.Kid, err)
+			}
+			keyConfig.Sec = sec
+			keys = append(keys, &model.RSAKey{KeyID: keyConfig.Kid, PublicKey: &privateKey.PublicKey, PrivateKey: privateKey})
 		case "HS512":
-			keys = append(keys, &model.HMACKey{KeyID: keyConfig.Kid, Secret: []byte(keyConfig.Sec)})
+			sec, err := keyConfig.ResolveSecret("")
+			if err != nil {
+				return err
+			}
+			keyConfig.Sec = sec
+			keys = append(keys, &model.HMACKey{KeyID: keyConfig.Kid, Secret: []byte(sec)})
 		default:
 			return fmt.Errorf("unknown alg: %s", keyConfig.Alg)
 		}
 	}
 	JWTKeys = keys
 	return nil
-}
-
-// Helper function to parse RSA public key
-func parseRSAPublicKeyFromPEM(pemStr string) (*rsa.PublicKey, *rsa.PrivateKey, error) {
-	block, _ := pem.Decode([]byte(pemStr))
-	if block == nil {
-		return nil, nil, fmt.Errorf("failed to parse PEM block")
-	}
-
-	priv, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return &priv.PublicKey, priv, nil
 }
 
 var JWTKeys []model.JWTKey

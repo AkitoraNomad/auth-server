@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -18,9 +19,56 @@ import (
 var AuthServerConfig Config
 
 type JWTConfig struct {
-	Kid string `yaml:"kid"`
-	Alg string `yaml:"alg"`
-	Sec string `yaml:"sec"`
+	Kid     string `yaml:"kid"`
+	Alg     string `yaml:"alg"`
+	Sec     string `yaml:"sec"`
+	SecFile string `yaml:"sec-file"`
+}
+
+// ResolveSecret returns the inline Sec if non-empty, otherwise reads the key
+// material from SecFile (resolving relative paths against baseDir when set).
+func (j JWTConfig) ResolveSecret(baseDir string) (string, error) {
+	if strings.TrimSpace(j.Sec) != "" {
+		return j.Sec, nil
+	}
+	filePath := strings.TrimSpace(j.SecFile)
+	if filePath == "" {
+		return "", fmt.Errorf("jwt key %q (%s): neither sec nor sec-file is configured", j.Kid, j.Alg)
+	}
+	if baseDir != "" && !filepath.IsAbs(filePath) {
+		filePath = filepath.Join(baseDir, filePath)
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return "", fmt.Errorf("read jwt key file %q for kid %q (%s): %w", filePath, j.Kid, j.Alg, err)
+	}
+	secret := strings.TrimSpace(string(data))
+	if secret == "" {
+		return "", fmt.Errorf("jwt key file %q for kid %q (%s) is empty", filePath, j.Kid, j.Alg)
+	}
+	return secret, nil
+}
+
+// ParseRSAPrivateKeyPEM parses a PEM-encoded PKCS#1 or PKCS#8 RSA private key.
+func ParseRSAPrivateKeyPEM(pemStr string) (*rsa.PrivateKey, error) {
+	block, _ := pem.Decode([]byte(pemStr))
+	if block == nil {
+		return nil, fmt.Errorf("failed to parse PEM block")
+	}
+
+	if priv, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return priv, nil
+	}
+
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse RSA private key: %w", err)
+	}
+	priv, ok := parsed.(*rsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("private key is not RSA")
+	}
+	return priv, nil
 }
 
 type Config struct {
@@ -72,7 +120,40 @@ func LoadConfig(path string) (Config, error) {
 	if err := cfg.setDefaultValues(); err != nil {
 		return cfg, err
 	}
+	if err := cfg.resolveJWTKeys(filepath.Dir(path)); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
+}
+
+func (cfg *Config) resolveJWTKeys(baseDir string) error {
+	for i := range cfg.JWT {
+		keyCfg := &cfg.JWT[i]
+		switch keyCfg.Alg {
+		case "RS256":
+			sec, err := keyCfg.ResolveSecret(baseDir)
+			if err != nil {
+				slog.Error("failed to resolve JWT key", "kid", keyCfg.Kid, "alg", keyCfg.Alg, "err", err)
+				return err
+			}
+			if _, err := ParseRSAPrivateKeyPEM(sec); err != nil {
+				slog.Error("failed to parse RS256 private key", "kid", keyCfg.Kid, "err", err)
+				return fmt.Errorf("parse RS256 private key for kid %q: %w", keyCfg.Kid, err)
+			}
+			keyCfg.Sec = sec
+		case "HS512":
+			sec, err := keyCfg.ResolveSecret(baseDir)
+			if err != nil {
+				slog.Error("failed to resolve JWT key", "kid", keyCfg.Kid, "alg", keyCfg.Alg, "err", err)
+				return err
+			}
+			keyCfg.Sec = sec
+		default:
+			slog.Error("unsupported JWT algorithm", "kid", keyCfg.Kid, "alg", keyCfg.Alg)
+			return fmt.Errorf("unknown alg: %s", keyCfg.Alg)
+		}
+	}
+	return nil
 }
 
 func (cfg *Config) setDefaultValues() error {
